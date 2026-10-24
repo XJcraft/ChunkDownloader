@@ -106,7 +106,8 @@ public class RollbackService {
                 String error = null;
                 List<String> stamps = new ArrayList<String>();
                 try {
-                    String historyDir = "/" + join(trimSlash(AzureConfig.config.getFtpRollbackRoot()), "_history", dir);
+                    String historyDir = RollbackPaths.historyDir(
+                            AzureConfig.config.getFtpRollbackRoot(), dir);
                     for (RemoteEntry e : client.list(historyDir)) {
                         String stamp = RegionPaths.versionStamp(fileName, e.getName());
                         if (stamp != null) {
@@ -129,9 +130,9 @@ public class RollbackService {
         });
     }
 
-    /** 阶段 A-2：下载选中版本到插件临时目录。回调在主线程执行。 */
+    /** 阶段 A-2：下载选中版本（region + 同戳 entities）到插件临时目录。回调在主线程执行。 */
     public void download(final RollbackTokenStore.Entry entry, final String stamp,
-                         final Callback<File> callback) {
+                         final Callback<Downloaded> callback) {
         final String dir = remoteRegionDir(entry.getWorld());
         if (dir == null) {
             callback.done(null, "世界 " + entry.getWorld() + " 未配置 rollbackWorlds");
@@ -142,36 +143,65 @@ public class RollbackService {
             callback.done(null, "未配置 FTP 回滚账号");
             return;
         }
-        final File tmp = files.newTmpFile(entry.getRegionFileName());
+        final String root = AzureConfig.config.getFtpRollbackRoot();
+        final String name = entry.getRegionFileName();
+        final File regionTmp = files.newTmpFile(name);
+        final File entitiesTmp = files.newTmpFile("entities-" + name);
         plugin.getServer().getScheduler().runTaskAsynchronously(plugin, new Runnable() {
             @Override
             public void run() {
                 String error = null;
+                boolean entities = false;
                 try {
-                    String path = "/" + join(trimSlash(AzureConfig.config.getFtpRollbackRoot()),
-                            "_history", dir,
-                            entry.getRegionFileName() + "." + stamp);
-                    client.download(path, tmp);
+                    client.download(RollbackPaths.historyPath(root, dir, name, stamp),
+                            regionTmp);
+                    entities = downloadEntities(client, root, dir, name, stamp, entitiesTmp);
                 } catch (Exception ex) {
                     error = ex.getMessage() == null ? ex.toString() : ex.getMessage();
-                    if (tmp.exists()) {
-                        tmp.delete();
+                    if (regionTmp.exists()) {
+                        regionTmp.delete();
+                    }
+                    if (entitiesTmp.exists()) {
+                        entitiesTmp.delete();
                     }
                 }
                 final String err = error;
+                final boolean withEntities = entities;
                 plugin.getServer().getScheduler().runTask(plugin, new Runnable() {
                     @Override
                     public void run() {
-                        callback.done(err == null ? tmp : null, err);
+                        callback.done(err == null
+                                ? new Downloaded(regionTmp,
+                                        withEntities ? entitiesTmp : null) : null, err);
                     }
                 });
             }
         });
     }
 
+    /**
+     * 实体数据自 1.17 起放在与 region 平级的 entities/ 下，同一套文件名。
+     * 旧世界（实体仍在 region 文件里）或该戳没有实体备份时返回 false，只回滚地形。
+     */
+    private boolean downloadEntities(FtpsClient client, String root, String regionDir,
+                                     String name, String stamp, File target) throws IOException {
+        String entitiesDir = RollbackPaths.siblingDir(regionDir, "entities");
+        String fileName = name + "." + stamp;
+        for (RemoteEntry e : client.list(RollbackPaths.historyDir(root, entitiesDir))) {
+            if (fileName.equals(e.getName())) {
+                client.download(RollbackPaths.historyPath(root, entitiesDir, name, stamp),
+                        target);
+                return true;
+            }
+        }
+        plugin.getLogger().warning("备份中没有 " + stamp + " 的实体数据，本次只回滚地形: "
+                + entitiesDir + "/" + fileName);
+        return false;
+    }
+
     /** 阶段 B：主线程临界区。必须在主线程调用；完成后回调（仍在主线程），error 为 null 表示成功。 */
     public void apply(final World world, final int regionX, final int regionZ,
-                      final File tmp, final Callback<Void> callback) {
+                      final Downloaded downloaded, final Callback<Void> callback) {
         if (!plugin.getServer().isPrimaryThread()) {
             throw new IllegalStateException("apply() 必须在主线程调用");
         }
@@ -192,7 +222,11 @@ public class RollbackService {
             callback.done(null, "本地 region 文件不存在: " + regionFile);
             return;
         }
-        if (files.hasPendingMarker(regionFile)) {
+        final File entitiesFile = downloaded.entitiesTmp == null ? null
+                : new File(new File(regionDir.getParentFile(), "entities"),
+                        regionFile.getName());
+        if (files.hasPendingMarker(regionFile)
+                || (entitiesFile != null && files.hasPendingMarker(entitiesFile))) {
             inProgress.set(false);
             callback.done(null, "检测到未完成的回滚标记，请人工检查: "
                     + regionFile.getName() + ".rollback.pending");
@@ -205,7 +239,7 @@ public class RollbackService {
             public void done(Void ignored, String error) {
                 String result = error;
                 if (result == null) {
-                    result = replace(world, regionFile, tmp);
+                    result = replace(world, regionFile, entitiesFile, downloaded);
                 }
                 inProgress.set(false);
                 callback.done(null, result);
@@ -254,24 +288,52 @@ public class RollbackService {
         });
     }
 
-    private String replace(World world, File regionFile, File tmp) {
-        File backup = null;
+    /**
+     * region 和 entities 成对替换。任一写入失败则两者都从备份恢复，
+     * 避免出现地形回到旧版本而实体留在新版本的不一致状态。
+     */
+    private String replace(World world, File regionFile, File entitiesFile,
+                           Downloaded downloaded) {
+        File regionBackup = null;
+        File entitiesBackup = null;
         try {
-            backup = files.backupCopy(regionFile, world.getName());
+            regionBackup = files.backupCopy(regionFile, world.getName());
+            if (entitiesFile != null && entitiesFile.isFile()) {
+                entitiesBackup = files.backupCopy(entitiesFile, world.getName());
+            }
             files.markPending(regionFile);
+            if (entitiesBackup != null) {
+                files.markPending(entitiesFile);
+            }
             try {
-                files.overwriteInPlace(tmp, regionFile);
+                files.overwriteInPlace(downloaded.regionTmp, regionFile);
+                if (entitiesBackup != null) {
+                    files.overwriteInPlace(downloaded.entitiesTmp, entitiesFile);
+                }
             } catch (IOException writeError) {
-                restore(backup, regionFile);
+                if (entitiesBackup != null) {
+                    restore(entitiesBackup, entitiesFile);
+                    files.clearPending(entitiesFile);
+                }
+                restore(regionBackup, regionFile);
                 files.clearPending(regionFile);
                 return "写入失败，已尝试从备份恢复: " + writeError.getMessage();
             }
             files.clearPending(regionFile);
-            tmp.delete();
+            downloaded.regionTmp.delete();
+            if (entitiesBackup != null) {
+                files.clearPending(entitiesFile);
+                downloaded.entitiesTmp.delete();
+            }
             return null;
         } catch (Exception e) {
-            if (backup != null) {
-                restore(backup, regionFile);
+            if (entitiesBackup != null) {
+                restore(entitiesBackup, entitiesFile);
+                files.clearPending(entitiesFile);
+            }
+            if (regionBackup != null) {
+                restore(regionBackup, regionFile);
+                files.clearPending(regionFile);
             }
             return e.getMessage() == null ? e.toString() : e.getMessage();
         }
@@ -305,31 +367,18 @@ public class RollbackService {
     }
 
     private static String trimSlash(String s) {
-        if (s == null) {
-            return "";
-        }
-        String r = s;
-        while (r.startsWith("/")) {
-            r = r.substring(1);
-        }
-        while (r.endsWith("/")) {
-            r = r.substring(0, r.length() - 1);
-        }
-        return r;
+        return RollbackPaths.trimSlashes(s);
     }
 
-    private static String join(String a, String... parts) {
-        StringBuilder sb = new StringBuilder(a);
-        for (String p : parts) {
-            if (p == null || p.isEmpty()) {
-                continue;
-            }
-            if (sb.length() > 0) {
-                sb.append('/');
-            }
-            sb.append(p.startsWith("/") ? p.substring(1) : p);
+    /** 阶段 A 产物：已下载到临时目录的待替换文件。entitiesTmp 为 null 表示无实体备份。 */
+    public static final class Downloaded {
+        public final File regionTmp;
+        public final File entitiesTmp;
+
+        public Downloaded(File regionTmp, File entitiesTmp) {
+            this.regionTmp = regionTmp;
+            this.entitiesTmp = entitiesTmp;
         }
-        return sb.toString();
     }
 
     public interface Callback<T> {

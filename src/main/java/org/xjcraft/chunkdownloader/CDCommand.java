@@ -13,7 +13,6 @@ import org.xjcraft.chunkdownloader.rollback.RollbackService;
 import org.xjcraft.chunkdownloader.rollback.RollbackTokenStore;
 import org.xjcraft.utils.StringUtil;
 
-import java.io.File;
 import java.util.HashMap;
 import java.util.List;
 
@@ -179,14 +178,14 @@ public class CDCommand implements CommonCommandExecutor {
         final int regionX = entry.getRegionX();
         final int regionZ = entry.getRegionZ();
         final CommandSender initiator = sender;
-        rollbackService.download(entry, stamp, new RollbackService.Callback<File>() {
+        rollbackService.download(entry, stamp, new RollbackService.Callback<RollbackService.Downloaded>() {
             @Override
-            public void done(File tmp, String error) {
+            public void done(RollbackService.Downloaded downloaded, String error) {
                 if (error != null) {
                     initiator.sendMessage("下载失败: " + error);
                     return;
                 }
-                rollbackService.apply(targetWorld, regionX, regionZ, tmp,
+                rollbackService.apply(targetWorld, regionX, regionZ, downloaded,
                         new RollbackService.Callback<Void>() {
                             @Override
                             public void done(Void ignored, String applyError) {
@@ -194,12 +193,15 @@ public class CDCommand implements CommonCommandExecutor {
                                     initiator.sendMessage("回滚失败: " + applyError);
                                     plugin.getLogger().warning("回滚失败: " + applyError);
                                 } else {
-                                    initiator.sendMessage("回滚完成: " + targetWorld.getName()
+                                    String what = downloaded.entitiesTmp != null
+                                            ? "地形+实体" : "仅地形（无该戳实体备份）";
+                                    initiator.sendMessage("回滚完成(" + what + "): "
+                                            + targetWorld.getName()
                                             + " region " + regionX + "," + regionZ
                                             + " -> " + prettyStamp(stamp));
                                     plugin.getLogger().info("热回滚完成: " + targetWorld.getName()
                                             + " region " + regionX + "," + regionZ
-                                            + " -> " + stamp);
+                                            + " -> " + stamp + " (" + what + ")");
                                 }
                             }
                         });
