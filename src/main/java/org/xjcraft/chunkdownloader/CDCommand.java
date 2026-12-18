@@ -8,11 +8,19 @@ import org.xjcraft.annotation.RCommand;
 import org.xjcraft.api.CommonCommandExecutor;
 import org.xjcraft.chunkdownloader.config.AzureConfig;
 import org.xjcraft.chunkdownloader.config.HttpConfig;
+import org.xjcraft.chunkdownloader.config.WebDavConfig;
+import org.xjcraft.chunkdownloader.rollback.FtpListing;
 import org.xjcraft.chunkdownloader.rollback.RegionPaths;
+import org.xjcraft.chunkdownloader.rollback.RollbackPaths;
 import org.xjcraft.chunkdownloader.rollback.RollbackService;
 import org.xjcraft.chunkdownloader.rollback.RollbackTokenStore;
+import org.xjcraft.chunkdownloader.webdav.DavEntry;
+import org.xjcraft.chunkdownloader.webdav.WebDavClient;
+import org.xjcraft.chunkdownloader.webdav.WebDavPaths;
 import org.xjcraft.utils.StringUtil;
 
+import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 
@@ -37,6 +45,10 @@ public class CDCommand implements CommonCommandExecutor {
         plugin.getServer().getScheduler().runTaskAsynchronously(plugin, new Runnable() {
             @Override
             public void run() {
+                if (AzureConfig.config.getShareMethod() == AzureConfig.ShareMethod.WEBDAV) {
+                    sendWebDavShare(player, worldName, placeholder);
+                    return;
+                }
                 if (AzureConfig.config.getShareMethod() == AzureConfig.ShareMethod.HTTP) {
                     String fname = StringUtil.applyPlaceHolder(HttpConfig.config.getFname(), placeholder);
                     String p = HttpConfig.config.getWorlds().getOrDefault(worldName, worldName);
@@ -220,6 +232,118 @@ public class CDCommand implements CommonCommandExecutor {
         } else {
             sender.sendMessage("[" + index + "] " + stamp + "  (" + command + ")");
         }
+    }
+
+    /**
+     * WebDAV 分享：PROPFIND 探测最新版是否存在，存在则发公开下载链接与历史版本链接。
+     * 在异步线程调用；tellraw 由 tellRaw() 切回主线程。
+     */
+    private void sendWebDavShare(final CommandSender player, final String worldName,
+                                 final HashMap<String, String> placeholder) {
+        final WebDavConfig cfg = WebDavConfig.config;
+        final String fname = StringUtil.applyPlaceHolder(cfg.getFname(), placeholder);
+        final String dir = RollbackPaths.trimSlashes(
+                cfg.getWorlds().getOrDefault(worldName, worldName));
+        final String relativePath = dir + "/" + fname;
+
+        WebDavClient client = new WebDavClient(cfg);
+        if (!client.isConfigured()) {
+            tellRaw(player, jsonText("WebDAV 未配置", "red"));
+            return;
+        }
+        DavEntry latest;
+        try {
+            latest = client.stat(WebDavPaths.join(cfg.getRoot(), relativePath));
+        } catch (IOException | RuntimeException e) {
+            plugin.getLogger().warning("WebDAV 查询失败: " + e.getMessage());
+            tellRaw(player, jsonText("查询失败: " + e.getMessage(), "red"));
+            return;
+        }
+        if (latest == null) {
+            tellRaw(player, jsonText("该区块尚未备份（文件不存在）", "yellow"));
+            return;
+        }
+        tellRaw(player, linkJson("点此下载我所在的区块",
+                WebDavPaths.publicUrl(cfg.getPublicBaseUrl(), relativePath), "blue"));
+
+        List<String> stamps;
+        try {
+            List<String> found = new ArrayList<String>();
+            for (DavEntry e : client.list(RollbackPaths.historyDir(cfg.getRoot(), dir))) {
+                if (e.isCollection()) {
+                    continue;
+                }
+                String stamp = RegionPaths.versionStamp(fname, e.getName());
+                if (stamp != null) {
+                    found.add(stamp);
+                }
+            }
+            stamps = FtpListing.sortStampsDescending(found.toArray(new String[0]));
+        } catch (IOException | RuntimeException e) {
+            plugin.getLogger().warning("WebDAV 历史版本查询失败: " + e.getMessage());
+            tellRaw(player, jsonText("历史版本查询失败: " + e.getMessage(), "red"));
+            return;
+        }
+        if (stamps.isEmpty()) {
+            return;
+        }
+        tellRaw(player, "{\"text\":\"历史记录\",\"color\":\"dark_gray\",\"bold\":true}");
+        for (String stamp : stamps) {
+            String url = WebDavPaths.publicUrl(cfg.getPublicBaseUrl(),
+                    "_history/" + dir + "/" + fname + "." + stamp);
+            tellRaw(player, linkJson(prettyStamp(stamp), url, "blue"));
+        }
+    }
+
+    private void tellRaw(final CommandSender player, final String textJson) {
+        plugin.getServer().getScheduler().runTask(plugin, () ->
+                plugin.getServer().dispatchCommand(
+                        plugin.getServer().getConsoleSender(),
+                        String.format("tellraw %s [\"\",%s]", player.getName(), textJson)));
+    }
+
+    private static String jsonText(String text, String color) {
+        return "{\"text\":\"" + escapeJson(text) + "\",\"color\":\"" + color + "\"}";
+    }
+
+    private static String linkJson(String text, String url, String color) {
+        return "{\"text\":\"" + escapeJson(text) + "\",\"color\":\"" + color
+                + "\",\"bold\":false,\"underlined\":true,\"click_event\":"
+                + "{\"action\":\"open_url\",\"url\":\"" + escapeJson(url) + "\"}}";
+    }
+
+    private static String escapeJson(String s) {
+        if (s == null) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '\\':
+                    sb.append("\\\\");
+                    break;
+                case '"':
+                    sb.append("\\\"");
+                    break;
+                case '\n':
+                    sb.append("\\n");
+                    break;
+                case '\r':
+                    sb.append("\\r");
+                    break;
+                case '\t':
+                    sb.append("\\t");
+                    break;
+                default:
+                    if (c < 0x20) {
+                        sb.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+            }
+        }
+        return sb.toString();
     }
 
     private static String prettyStamp(String stamp) {

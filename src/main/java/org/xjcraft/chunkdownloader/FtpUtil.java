@@ -1,6 +1,6 @@
 package org.xjcraft.chunkdownloader;
 
-import org.xjcraft.chunkdownloader.config.AzureConfig;
+import org.xjcraft.chunkdownloader.config.FtpConfig;
 
 import java.io.UnsupportedEncodingException;
 import java.net.URLEncoder;
@@ -8,7 +8,7 @@ import java.net.URLEncoder;
 public class FtpUtil {
 
     public static String buildUrl(String relativePath) {
-        AzureConfig cfg = AzureConfig.config;
+        FtpConfig cfg = FtpConfig.config;
 
         String user = encode(cfg.getFtpUser());
         String pass = encode(cfg.getFtpPassword());

@@ -2,7 +2,7 @@ package org.xjcraft.chunkdownloader.rollback;
 
 import org.apache.commons.net.ftp.FTPSClient;
 import org.apache.commons.net.ftp.FTPReply;
-import org.xjcraft.chunkdownloader.config.AzureConfig;
+import org.xjcraft.chunkdownloader.config.FtpConfig;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
@@ -26,7 +26,7 @@ import java.util.List;
  * require_ssl_reuse=YES 需要在服务端关闭——Commons Net 不做数据连接的 TLS 会话
  * 复用（见 NET-408），这是业界已知限制，标准做法是服务端 require_ssl_reuse=NO。
  */
-public class FtpsClient {
+public class FtpsClient implements RemoteBackupClient {
 
     private static final int CONNECT_TIMEOUT_MS = 15000;
     private static final int READ_TIMEOUT_MS = 60000;
@@ -37,7 +37,7 @@ public class FtpsClient {
     private final String password;
     private final boolean trustAll;
 
-    public FtpsClient(AzureConfig cfg) {
+    public FtpsClient(FtpConfig cfg) {
         this(pick(cfg.getFtpRollbackHost(), cfg.getFtpHost()),
                 cfg.getFtpRollbackPort() > 0 ? cfg.getFtpRollbackPort() : cfg.getFtpPort(),
                 cfg.getFtpRollbackUser(), cfg.getFtpRollbackPassword(),
@@ -57,6 +57,7 @@ public class FtpsClient {
         this.trustAll = trustAll;
     }
 
+    @Override
     public boolean isConfigured() {
         return host != null && !host.isEmpty()
                 && user != null && !user.isEmpty()
@@ -64,6 +65,7 @@ public class FtpsClient {
     }
 
     /** 列目录。直接用 LIST：该服务器 MLSD 会静默返回空，不可靠。 */
+    @Override
     public List<RemoteEntry> list(String remoteDir) throws IOException {
         FTPSClient ftp = connect();
         try {
@@ -84,6 +86,7 @@ public class FtpsClient {
     }
 
     /** 下载到本地文件，返回实际写入字节数。 */
+    @Override
     public long download(String remotePath, File target) throws IOException {
         FTPSClient ftp = connect();
         FileOutputStream out = null;

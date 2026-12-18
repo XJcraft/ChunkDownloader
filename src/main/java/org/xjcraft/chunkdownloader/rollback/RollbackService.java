@@ -5,6 +5,8 @@ import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.xjcraft.chunkdownloader.ChunkDownloader;
 import org.xjcraft.chunkdownloader.config.AzureConfig;
+import org.xjcraft.chunkdownloader.config.FtpConfig;
+import org.xjcraft.chunkdownloader.config.WebDavConfig;
 
 import java.io.File;
 import java.io.IOException;
@@ -49,9 +51,34 @@ public class RollbackService {
         files.purgeTmp();
     }
 
-    /** world 名映射成远端 region 目录（相对 ftpRoot）；未配置返回 null。 */
+    private static RollbackBackend backend() {
+        return RollbackBackend.from(AzureConfig.config.getRollbackBackend());
+    }
+
+    private static RemoteBackupClient remoteClient() {
+        if (backend() == RollbackBackend.FTPS) {
+            return new FtpsClient(FtpConfig.config);
+        }
+        return new WebDavRollbackClient(WebDavConfig.config);
+    }
+
+    private static String remoteRoot() {
+        return backend() == RollbackBackend.FTPS
+                ? FtpConfig.config.getFtpRollbackRoot()
+                : WebDavConfig.config.getRoot();
+    }
+
+    private static String notConfiguredMessage() {
+        return backend() == RollbackBackend.FTPS
+                ? "未配置 FTP 回滚账号" : "未配置 WebDAV 账号";
+    }
+
+    /** world 名映射成远端 region 目录；未配置返回 null。 */
     public String remoteRegionDir(String worldName) {
-        return AzureConfig.config.getRollbackWorlds().get(worldName);
+        if (backend() == RollbackBackend.FTPS) {
+            return FtpConfig.config.getRollbackWorlds().get(worldName);
+        }
+        return WebDavConfig.config.getWorlds().get(worldName);
     }
 
     /**
@@ -91,12 +118,12 @@ public class RollbackService {
                              final Callback<List<String>> callback) {
         final String dir = remoteRegionDir(worldName);
         if (dir == null) {
-            callback.done(null, "世界 " + worldName + " 未配置 rollbackWorlds");
+            callback.done(null, "世界 " + worldName + " 未配置备份目录映射");
             return;
         }
-        final FtpsClient client = new FtpsClient(AzureConfig.config);
+        final RemoteBackupClient client = remoteClient();
         if (!client.isConfigured()) {
-            callback.done(null, "未配置 FTP 回滚账号");
+            callback.done(null, notConfiguredMessage());
             return;
         }
         final String fileName = RegionPaths.regionFileName(regionX, regionZ);
@@ -106,8 +133,7 @@ public class RollbackService {
                 String error = null;
                 List<String> stamps = new ArrayList<String>();
                 try {
-                    String historyDir = RollbackPaths.historyDir(
-                            AzureConfig.config.getFtpRollbackRoot(), dir);
+                    String historyDir = RollbackPaths.historyDir(remoteRoot(), dir);
                     for (RemoteEntry e : client.list(historyDir)) {
                         String stamp = RegionPaths.versionStamp(fileName, e.getName());
                         if (stamp != null) {
@@ -135,15 +161,15 @@ public class RollbackService {
                          final Callback<Downloaded> callback) {
         final String dir = remoteRegionDir(entry.getWorld());
         if (dir == null) {
-            callback.done(null, "世界 " + entry.getWorld() + " 未配置 rollbackWorlds");
+            callback.done(null, "世界 " + entry.getWorld() + " 未配置备份目录映射");
             return;
         }
-        final FtpsClient client = new FtpsClient(AzureConfig.config);
+        final RemoteBackupClient client = remoteClient();
         if (!client.isConfigured()) {
-            callback.done(null, "未配置 FTP 回滚账号");
+            callback.done(null, notConfiguredMessage());
             return;
         }
-        final String root = AzureConfig.config.getFtpRollbackRoot();
+        final String root = remoteRoot();
         final String name = entry.getRegionFileName();
         final File regionTmp = files.newTmpFile(name);
         final File entitiesTmp = files.newTmpFile("entities-" + name);
@@ -183,7 +209,7 @@ public class RollbackService {
      * 实体数据自 1.17 起放在与 region 平级的 entities/ 下，同一套文件名。
      * 旧世界（实体仍在 region 文件里）或该戳没有实体备份时返回 false，只回滚地形。
      */
-    private boolean downloadEntities(FtpsClient client, String root, String regionDir,
+    private boolean downloadEntities(RemoteBackupClient client, String root, String regionDir,
                                      String name, String stamp, File target) throws IOException {
         String entitiesDir = RollbackPaths.siblingDir(regionDir, "entities");
         String fileName = name + "." + stamp;
