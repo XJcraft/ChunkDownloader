@@ -14,12 +14,14 @@ import org.xjcraft.chunkdownloader.rollback.RegionPaths;
 import org.xjcraft.chunkdownloader.rollback.RollbackPaths;
 import org.xjcraft.chunkdownloader.rollback.RollbackService;
 import org.xjcraft.chunkdownloader.rollback.RollbackTokenStore;
+import org.xjcraft.chunkdownloader.rollback.RollbackVersion;
 import org.xjcraft.chunkdownloader.webdav.DavEntry;
 import org.xjcraft.chunkdownloader.webdav.WebDavClient;
 import org.xjcraft.chunkdownloader.webdav.WebDavPaths;
 import org.xjcraft.utils.StringUtil;
 
 import java.io.IOException;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -138,29 +140,34 @@ public class CDCommand implements CommonCommandExecutor {
         sender.sendMessage("正在查询历史版本: " + world.getName()
                 + " region " + regionX + "," + regionZ);
         rollbackService.listVersions(owner, world.getName(), regionX, regionZ,
-                new RollbackService.Callback<List<String>>() {
+                new RollbackService.Callback<List<RollbackVersion>>() {
                     @Override
-                    public void done(List<String> stamps, String error) {
+                    public void done(List<RollbackVersion> versions, String error) {
                         if (error != null) {
                             sender.sendMessage("查询失败: " + error);
                             return;
                         }
-                        if (stamps.isEmpty()) {
+                        if (versions.isEmpty()) {
                             sender.sendMessage("该 region 没有可回滚的历史版本");
                             return;
                         }
+                        List<String> ids = new ArrayList<String>();
+                        for (RollbackVersion v : versions) {
+                            ids.add(v.getId());
+                        }
                         RollbackTokenStore.Entry entry = rollbackService.tokens().create(
                                 owner, world.getName(), regionX, regionZ,
-                                RegionPaths.regionFileName(regionX, regionZ), stamps,
+                                RegionPaths.regionFileName(regionX, regionZ), ids,
                                 System.currentTimeMillis() / 1000);
                         int i = 0;
-                        for (String stamp : stamps) {
+                        for (RollbackVersion version : versions) {
                             // 确认命令必须是 2 个参数，才能命中 rollback@2；
                             // 若写成 "/cd rollback confirm <token> <index>" 会变成 3 个参数，
                             // 被 rollbackAt 抢走。
                             final String cmd = String.format(
                                     "/cd rollback %s %d", entry.getToken(), i);
-                            outputVersionLine(sender, i, prettyStamp(stamp), cmd);
+                            outputVersionLine(sender, i,
+                                    version.label(ZoneId.systemDefault()), cmd);
                             i++;
                         }
                     }
@@ -347,12 +354,6 @@ public class CDCommand implements CommonCommandExecutor {
     }
 
     private static String prettyStamp(String stamp) {
-        // 20261018-2000 -> 2026-10-18 20:00
-        if (stamp == null || stamp.length() != 13 || stamp.charAt(8) != '-') {
-            return String.valueOf(stamp);
-        }
-        return stamp.substring(0, 4) + "-" + stamp.substring(4, 6) + "-"
-                + stamp.substring(6, 8) + " " + stamp.substring(9, 11) + ":"
-                + stamp.substring(11, 13);
+        return RollbackVersion.prettyStamp(stamp);
     }
 }

@@ -40,6 +40,15 @@ public class WebDavRollbackClient implements RemoteBackupClient {
     }
 
     @Override
+    public RemoteEntry stat(String remotePath) throws IOException {
+        DavEntry e = client.stat(remotePath);
+        if (e == null || e.isCollection()) {
+            return null;
+        }
+        return new RemoteEntry(e.getName(), e.getSize(), e.getModify());
+    }
+
+    @Override
     public long download(String remotePath, File target) throws IOException {
         return client.download(remotePath, target);
     }

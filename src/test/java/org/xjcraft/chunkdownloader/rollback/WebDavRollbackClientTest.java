@@ -19,6 +19,7 @@ import java.nio.file.Files;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 
 public class WebDavRollbackClientTest {
 
@@ -28,6 +29,7 @@ public class WebDavRollbackClientTest {
     private HttpServer server;
     private WebDavRollbackClient client;
     private volatile String body = "";
+    private volatile int status = 200;
 
     @Before
     public void setUp() throws IOException {
@@ -36,7 +38,8 @@ public class WebDavRollbackClientTest {
             @Override
             public void handle(HttpExchange exchange) throws IOException {
                 byte[] out = body.getBytes(StandardCharsets.UTF_8);
-                exchange.sendResponseHeaders(200, out.length == 0 ? -1 : out.length);
+                exchange.sendResponseHeaders(status,
+                        out.length == 0 ? -1 : out.length);
                 if (out.length > 0) {
                     OutputStream os = exchange.getResponseBody();
                     os.write(out);
@@ -89,5 +92,40 @@ public class WebDavRollbackClientTest {
     @Test
     public void isConfiguredDelegates() {
         assertEquals(true, client.isConfigured());
+    }
+
+    @Test
+    public void statMapsFileEntry() throws IOException {
+        body = "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n"
+                + "<D:multistatus xmlns:D=\"DAV:\">\n"
+                + "<D:response><D:href>/backup/MainLand/region/r.0.0.mca</D:href>"
+                + "<D:propstat><D:prop>"
+                + "<D:getcontentlength>4321</D:getcontentlength>"
+                + "<D:getlastmodified>Sat, 19 Dec 2026 08:19:55 GMT</D:getlastmodified>"
+                + "<D:resourcetype/></D:prop>"
+                + "<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>\n"
+                + "</D:multistatus>";
+        RemoteEntry e = client.stat("/backup/MainLand/region/r.0.0.mca");
+        assertEquals("r.0.0.mca", e.getName());
+        assertEquals(4321L, e.getSize());
+        assertEquals(1797668395000L, e.getModify().longValue());
+    }
+
+    @Test
+    public void statReturnsNullOn404() throws IOException {
+        status = 404;
+        body = "";
+        assertNull(client.stat("/backup/MainLand/region/r.0.0.mca"));
+    }
+
+    @Test
+    public void statReturnsNullForCollection() throws IOException {
+        body = "<?xml version=\"1.0\" encoding=\"utf-8\" ?>\n"
+                + "<D:multistatus xmlns:D=\"DAV:\">\n"
+                + "<D:response><D:href>/backup/MainLand/region/</D:href>"
+                + "<D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype>"
+                + "</D:prop></D:propstat></D:response>\n"
+                + "</D:multistatus>";
+        assertNull(client.stat("/backup/MainLand/region/"));
     }
 }

@@ -112,10 +112,10 @@ public class RollbackService {
         return dirs;
     }
 
-    /** 阶段 A-1：列出历史版本。回调在主线程执行。 */
+    /** 阶段 A-1：列出可回滚版本（稳定路径上的最新版 + _history 历史版本）。回调在主线程执行。 */
     public void listVersions(final String ownerId, final String worldName,
                              final int regionX, final int regionZ,
-                             final Callback<List<String>> callback) {
+                             final Callback<List<RollbackVersion>> callback) {
         final String dir = remoteRegionDir(worldName);
         if (dir == null) {
             callback.done(null, "世界 " + worldName + " 未配置备份目录映射");
@@ -131,21 +131,19 @@ public class RollbackService {
             @Override
             public void run() {
                 String error = null;
-                List<String> stamps = new ArrayList<String>();
+                List<RollbackVersion> versions = new ArrayList<RollbackVersion>();
                 try {
-                    String historyDir = RollbackPaths.historyDir(remoteRoot(), dir);
-                    for (RemoteEntry e : client.list(historyDir)) {
-                        String stamp = RegionPaths.versionStamp(fileName, e.getName());
-                        if (stamp != null) {
-                            stamps.add(stamp);
-                        }
-                    }
-                    stamps = FtpListing.sortStampsDescending(stamps.toArray(new String[0]));
+                    String root = remoteRoot();
+                    RemoteEntry latest = client.stat(
+                            RollbackPaths.latestPath(root, dir, fileName));
+                    List<RemoteEntry> history =
+                            client.list(RollbackPaths.historyDir(root, dir));
+                    versions = RollbackVersions.collect(fileName, latest, history);
                 } catch (Exception ex) {
                     error = ex.getMessage() == null ? ex.toString() : ex.getMessage();
                 }
                 final String err = error;
-                final List<String> result = stamps;
+                final List<RollbackVersion> result = versions;
                 plugin.getServer().getScheduler().runTask(plugin, new Runnable() {
                     @Override
                     public void run() {
@@ -179,7 +177,7 @@ public class RollbackService {
                 String error = null;
                 boolean entities = false;
                 try {
-                    client.download(RollbackPaths.historyPath(root, dir, name, stamp),
+                    client.download(RollbackPaths.versionPath(root, dir, name, stamp),
                             regionTmp);
                     entities = downloadEntities(client, root, dir, name, stamp, entitiesTmp);
                 } catch (Exception ex) {
@@ -212,6 +210,16 @@ public class RollbackService {
     private boolean downloadEntities(RemoteBackupClient client, String root, String regionDir,
                                      String name, String stamp, File target) throws IOException {
         String entitiesDir = RollbackPaths.siblingDir(regionDir, "entities");
+        if (RollbackPaths.isLatest(stamp)) {
+            String path = RollbackPaths.latestPath(root, entitiesDir, name);
+            if (client.stat(path) == null) {
+                plugin.getLogger().warning("备份中没有最新版的实体数据，本次只回滚地形: "
+                        + entitiesDir + "/" + name);
+                return false;
+            }
+            client.download(path, target);
+            return true;
+        }
         String fileName = name + "." + stamp;
         for (RemoteEntry e : client.list(RollbackPaths.historyDir(root, entitiesDir))) {
             if (fileName.equals(e.getName())) {

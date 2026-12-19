@@ -44,4 +44,29 @@ public class RollbackPathsTest {
         assertEquals("/_history/MainLand/region",
                 RollbackPaths.historyDir("", "MainLand/region"));
     }
+
+    @Test
+    public void latestPathIsStablePathWithoutStamp() {
+        assertEquals("/backup/mc-debian/MainLand/region/r.0.0.mca",
+                RollbackPaths.latestPath("/backup/mc-debian/", "/MainLand/region/", "r.0.0.mca"));
+        assertEquals("/MainLand/region/r.0.0.mca",
+                RollbackPaths.latestPath("", "MainLand/region", "r.0.0.mca"));
+    }
+
+    @Test
+    public void versionPathDispatchesLatestAndHistory() {
+        assertEquals("/backup/mc-debian/MainLand/region/r.0.0.mca",
+                RollbackPaths.versionPath("/backup/mc-debian", "MainLand/region",
+                        "r.0.0.mca", RollbackPaths.LATEST));
+        assertEquals("/backup/mc-debian/_history/MainLand/region/r.0.0.mca.20261018-2000",
+                RollbackPaths.versionPath("/backup/mc-debian", "MainLand/region",
+                        "r.0.0.mca", "20261018-2000"));
+    }
+
+    @Test
+    public void isLatestOnlyMatchesSentinel() {
+        assertEquals(true, RollbackPaths.isLatest(RollbackPaths.LATEST));
+        assertEquals(false, RollbackPaths.isLatest("20261018-2000"));
+        assertEquals(false, RollbackPaths.isLatest(null));
+    }
 }

@@ -85,6 +85,28 @@ public class FtpsClient implements RemoteBackupClient {
         }
     }
 
+    /** 查询单个远端文件：LIST 指定路径；不存在返回 null。 */
+    @Override
+    public RemoteEntry stat(String remotePath) throws IOException {
+        FTPSClient ftp = connect();
+        try {
+            ftp.enterLocalPassiveMode();
+            org.apache.commons.net.ftp.FTPFile[] files = ftp.listFiles(remotePath);
+            if (files != null) {
+                for (org.apache.commons.net.ftp.FTPFile f : files) {
+                    if (f != null && !f.isDirectory()) {
+                        return new RemoteEntry(f.getName(), f.getSize(),
+                                f.getTimestamp() == null ? null
+                                        : f.getTimestamp().getTimeInMillis());
+                    }
+                }
+            }
+            return null;
+        } finally {
+            quit(ftp);
+        }
+    }
+
     /** 下载到本地文件，返回实际写入字节数。 */
     @Override
     public long download(String remotePath, File target) throws IOException {

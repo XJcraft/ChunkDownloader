@@ -10,7 +10,35 @@ package org.xjcraft.chunkdownloader.rollback;
  */
 public final class RollbackPaths {
 
+    /**
+     * 稳定路径上的“最新版”在版本清单里的标识。备份脚本每轮把有变化的文件
+     * 上传到稳定路径、旧版降级进 _history/，所以稳定路径本身也是一份快照
+     * （最近一次同步时上传的版本），只是文件名不带戳。
+     */
+    public static final String LATEST = "LATEST";
+
     private RollbackPaths() {
+    }
+
+    public static boolean isLatest(String stamp) {
+        return LATEST.equals(stamp);
+    }
+
+    /** <root>/<dir>/<fileName>，即稳定路径（最新版）。 */
+    public static String latestPath(String rollbackRoot, String dir, String fileName) {
+        String root = trimSlashes(rollbackRoot);
+        String d = trimSlashes(dir);
+        return (root.isEmpty() ? "" : "/" + root)
+                + (d.isEmpty() ? "" : "/" + d) + "/" + fileName;
+    }
+
+    /** 版本标识 -> 远端绝对路径；LATEST 走稳定路径，其余走 _history。 */
+    public static String versionPath(String rollbackRoot, String dir,
+                                     String fileName, String stamp) {
+        if (isLatest(stamp)) {
+            return latestPath(rollbackRoot, dir, fileName);
+        }
+        return historyPath(rollbackRoot, dir, fileName, stamp);
     }
 
     /** 由 region 目录推出平级目录，如 ".../overworld/region" -> ".../overworld/entities"。 */

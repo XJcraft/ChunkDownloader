@@ -10,5 +10,8 @@ public interface RemoteBackupClient {
 
     List<RemoteEntry> list(String remoteDir) throws IOException;
 
+    /** 查询单个远端文件；不存在返回 null，目录也返回 null。 */
+    RemoteEntry stat(String remotePath) throws IOException;
+
     long download(String remotePath, File target) throws IOException;
 }
